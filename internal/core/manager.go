@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -249,6 +250,9 @@ func (m *Manager) Screenshot(name, path string) error {
 		buf := make([]byte, 64*1024)
 		for {
 			n, err := st.Recv(buf)
+			if errors.Is(err, io.EOF) { // đã nhận hết ảnh
+				break
+			}
 			if err != nil {
 				st.Abort()
 				return err
