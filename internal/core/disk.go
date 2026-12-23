@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -16,4 +17,17 @@ func createDisk(path string, gb int) error {
 		return fmt.Errorf("qemu-img: %v: %s", err, out)
 	}
 	return nil
+}
+
+func diskInfo(path string) (string, int, error) {
+	out, err := exec.Command("qemu-img", "info", "--output=json", path).Output()
+	if err != nil {
+		return "", 0, fmt.Errorf("không đọc được ổ đĩa %q (đang được VM khác dùng?): %w", path, err)
+	}
+	var i struct {
+		Format string `json:"format"`
+		Size   int64  `json:"virtual-size"`
+	}
+	err = json.Unmarshal(out, &i)
+	return i.Format, int(i.Size >> 30), err
 }

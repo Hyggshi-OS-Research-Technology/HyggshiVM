@@ -15,6 +15,8 @@ type VM struct {
 	DiskGB   int    `json:"disk_gb"`
 	DiskPath string `json:"disk_path"`
 	ISO      string `json:"iso,omitempty"`
+	Format   string `json:"format,omitempty"`
+	Existing bool   `json:"existing,omitempty"`
 }
 
 type Config struct {

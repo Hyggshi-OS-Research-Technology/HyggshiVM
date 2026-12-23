@@ -4,9 +4,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 
+	"github.com/diamondburned/gotk4/pkg/gdk/v4"
+	coreglib "github.com/diamondburned/gotk4/pkg/core/glib"
 	"github.com/diamondburned/gotk4/pkg/gio/v2"
 	"github.com/diamondburned/gotk4/pkg/glib/v2"
 	"github.com/diamondburned/gotk4/pkg/gtk/v4"
@@ -20,19 +23,69 @@ func Run(m *core.Manager) int {
 	return app.Run(os.Args)
 }
 
+type runner func(string, func() error)
+
+func margins(w *gtk.Box) {
+	w.SetMarginTop(12)
+	w.SetMarginBottom(12)
+	w.SetMarginStart(12)
+	w.SetMarginEnd(12)
+}
+
 func build(app *gtk.Application, m *core.Manager) {
 	win := gtk.NewApplicationWindow(app)
 	win.SetTitle("Hyggshi VM")
-	win.SetDefaultSize(760, 480)
+	win.SetDefaultSize(960, 600)
 
 	list := gtk.NewListBox()
-	status := gtk.NewLabel("Chọn một máy ảo, hoặc bấm “Tạo VM”.")
+	preview := gtk.NewPicture()
+	preview.SetSizeRequest(400, 300)
+	preview.SetVExpand(true)
+	info := gtk.NewLabel("Chưa chọn máy ảo. Kéo file ISO hoặc ổ đĩa vào đây để tạo VM.")
+	info.SetXAlign(0)
+	info.SetWrap(true)
+	info.SetSelectable(true)
+	status := gtk.NewLabel("")
 	status.SetXAlign(0)
 	status.SetWrap(true)
 
 	var vms []core.Info
 	var selected, last string
+	var shooting bool
+	shot := filepath.Join(os.TempDir(), fmt.Sprintf("hyggshi-%d.img", os.Getpid()))
 
+	show := func() {
+		for _, v := range vms {
+			if v.Name != selected {
+				continue
+			}
+			iso := v.ISO
+			if iso == "" {
+				iso = "không có"
+			}
+			info.SetText(fmt.Sprintf("%s\nCPU: %d\nRAM: %d MB\nỔ đĩa: %d GB, %s\nISO: %s", v.Name, v.CPUs, v.MemoryMB, v.DiskGB, v.DiskPath, iso))
+			if !v.Running {
+				preview.SetPaintable(nil)
+				return
+			}
+			if shooting {
+				return
+			}
+			shooting = true
+			name := v.Name
+			go func() {
+				err := m.Screenshot(name, shot)
+				glib.IdleAdd(func() {
+					shooting = false
+					if err == nil && name == selected {
+						preview.SetFilename(shot)
+					}
+				})
+			}()
+			return
+		}
+		preview.SetPaintable(nil)
+	}
 	refresh := func() {
 		cur := m.List()
 		if s := fmt.Sprint(cur); s != last {
@@ -46,7 +99,7 @@ func build(app *gtk.Application, m *core.Manager) {
 				if v.Running {
 					state = "Đang chạy"
 				}
-				l := gtk.NewLabel(fmt.Sprintf("%s\n%s, %d CPU, %d MB RAM, đĩa %d GB", v.Name, state, v.CPUs, v.MemoryMB, v.DiskGB))
+				l := gtk.NewLabel(v.Name + "\n" + state)
 				l.SetXAlign(0)
 				list.Append(l)
 				if v.Name == keep {
@@ -54,15 +107,17 @@ func build(app *gtk.Application, m *core.Manager) {
 				}
 			}
 		}
+		show()
 	}
 	list.ConnectRowSelected(func(r *gtk.ListBoxRow) {
-		if r != nil && r.Index() < len(vms) {
+		if r != nil && r.Index() < len(vms) && selected != vms[r.Index()].Name {
 			selected = vms[r.Index()].Name
+			preview.SetPaintable(nil)
+			show()
 		}
 	})
 
-	// chạy tác vụ ở goroutine để giao diện không bị đơ
-	run := func(label string, op func() error) {
+	run := runner(func(label string, op func() error) {
 		status.SetText(label + "…")
 		go func() {
 			err := op()
@@ -75,26 +130,24 @@ func build(app *gtk.Application, m *core.Manager) {
 				refresh()
 			})
 		}()
-	}
+	})
 
 	bar := gtk.NewHeaderBar()
 	add := gtk.NewButtonWithLabel("Tạo VM")
-	add.ConnectClicked(func() { createDialog(win, m, run) })
+	add.ConnectClicked(func() { createDialog(win, m, run, "") })
 	bar.PackStart(add)
-	win.SetTitlebar(bar)
-
-	actions := gtk.NewBox(gtk.OrientationHorizontal, 6)
-	button := func(label string, op func(string) error) {
-		b := gtk.NewButtonWithLabel(label)
+	button := func(label, icon string, op func(string) error) {
+		b := gtk.NewButtonFromIconName(icon)
+		b.SetTooltipText(label)
 		b.ConnectClicked(func() {
 			if name := selected; name != "" {
 				run(label+" "+name, func() error { return op(name) })
 			}
 		})
-		actions.Append(b)
+		bar.PackStart(b)
 	}
-	button("Khởi động", m.Start)
-	button("Màn hình", func(n string) error {
+	button("Khởi động", "media-playback-start-symbolic", m.Start)
+	button("Mở màn hình", "video-display-symbolic", func(n string) error {
 		c := exec.Command("virt-viewer", "-c", m.URI(), n)
 		if err := c.Start(); err != nil {
 			return err
@@ -102,57 +155,111 @@ func build(app *gtk.Application, m *core.Manager) {
 		go c.Wait()
 		return nil
 	})
-	button("Tắt", m.Shutdown)
-	button("Buộc tắt", m.ForceOff)
-	button("Chụp snapshot", m.Snapshot)
-	button("Khôi phục snapshot", m.RevertLatest)
-	button("Gỡ VM (giữ đĩa)", m.Delete)
+	button("Tắt", "system-shutdown-symbolic", m.Shutdown)
+	button("Buộc tắt", "process-stop-symbolic", m.ForceOff)
+	button("Chụp snapshot", "camera-photo-symbolic", m.Snapshot)
+	button("Khôi phục snapshot", "document-revert-symbolic", m.RevertLatest)
+	button("Gỡ VM (giữ đĩa)", "user-trash-symbolic", m.Delete)
+	win.SetTitlebar(bar)
 
-	scroll := gtk.NewScrolledWindow()
-	scroll.SetChild(list)
-	scroll.SetVExpand(true)
+	side := gtk.NewScrolledWindow()
+	side.SetChild(list)
+	side.SetSizeRequest(220, -1)
+	detail := gtk.NewBox(gtk.OrientationVertical, 8)
+	margins(detail)
+	detail.Append(preview)
+	detail.Append(info)
+	detail.Append(status)
+	paned := gtk.NewPaned(gtk.OrientationHorizontal)
+	paned.SetStartChild(side)
+	paned.SetEndChild(detail)
+	win.SetChild(paned)
 
-	root := gtk.NewBox(gtk.OrientationVertical, 8)
-	root.SetMarginTop(10)
-	root.SetMarginBottom(10)
-	root.SetMarginStart(10)
-	root.SetMarginEnd(10)
-	root.Append(scroll)
-	root.Append(actions)
-	root.Append(status)
-	win.SetChild(root)
+	drop := gtk.NewDropTarget(gio.GTypeFile, gdk.ActionCopy)
+	drop.ConnectDrop(func(v *coreglib.Value, x, y float64) bool {
+		f, ok := v.GoValue().(interface{ Path() string })
+		if !ok || f.Path() == "" {
+			return false
+		}
+		createDialog(win, m, run, f.Path())
+		return true
+	})
+	win.AddController(drop)
 
 	refresh()
-	glib.TimeoutSecondsAdd(3, func() bool { refresh(); return true })
+	glib.TimeoutSecondsAdd(2, func() bool { refresh(); return true })
 	win.Present()
 }
 
-func createDialog(parent *gtk.ApplicationWindow, m *core.Manager, run func(string, func() error)) {
+func createDialog(parent *gtk.ApplicationWindow, m *core.Manager, run runner, dropped string) {
 	d := gtk.NewWindow()
 	d.SetTitle("Tạo máy ảo")
 	d.SetTransientFor(&parent.Window)
 	d.SetModal(true)
-	d.SetDefaultSize(360, -1)
+	d.SetDefaultSize(460, -1)
 	box := gtk.NewBox(gtk.OrientationVertical, 6)
-	field := func(label, value string) *gtk.Entry {
-		l := gtk.NewLabel(label)
+	margins(box)
+	label := func(text string) {
+		l := gtk.NewLabel(text)
 		l.SetXAlign(0)
+		box.Append(l)
+	}
+	field := func(text, value string) *gtk.Entry {
+		label(text)
 		e := gtk.NewEntry()
 		e.SetText(value)
-		box.Append(l)
 		box.Append(e)
+		return e
+	}
+	var chooser *gtk.FileChooserNative
+	picker := func(text string, action func() gtk.FileChooserAction) *gtk.Entry {
+		label(text)
+		row := gtk.NewBox(gtk.OrientationHorizontal, 6)
+		e := gtk.NewEntry()
+		e.SetHExpand(true)
+		b := gtk.NewButtonWithLabel("Chọn…")
+		b.ConnectClicked(func() {
+			chooser = gtk.NewFileChooserNative(text, d, action(), "Chọn", "Huỷ")
+			chooser.ConnectResponse(func(id int) {
+				if id == int(gtk.ResponseAccept) {
+					e.SetText(chooser.File().Path())
+				}
+			})
+			chooser.Show()
+		})
+		row.Append(e)
+		row.Append(b)
+		box.Append(row)
 		return e
 	}
 	name := field("Tên", "")
 	ram := field("RAM (MB)", "2048")
 	cpu := field("Số CPU", "2")
-	disk := field("Ổ đĩa (GB)", "20")
-	iso := field("Đường dẫn file ISO", "")
+	iso := picker("File ISO cài đặt", func() gtk.FileChooserAction { return gtk.FileChooserActionOpen })
+	use := gtk.NewCheckButtonWithLabel("Dùng ổ đĩa có sẵn")
+	box.Append(use)
+	path := picker("File ổ đĩa (bỏ trống để tạo ở thư mục mặc định)", func() gtk.FileChooserAction {
+		if use.Active() {
+			return gtk.FileChooserActionOpen
+		}
+		return gtk.FileChooserActionSave
+	})
+	size := field("Dung lượng ổ đĩa mới (GB)", "20")
+	use.ConnectToggled(func() { size.SetSensitive(!use.Active()) })
+
+	switch strings.ToLower(filepath.Ext(dropped)) {
+	case ".iso":
+		iso.SetText(dropped)
+	case ".qcow2", ".img", ".raw", ".vmdk", ".vdi":
+		use.SetActive(true)
+		path.SetText(dropped)
+	}
 
 	ok := gtk.NewButtonWithLabel("Tạo")
 	ok.ConnectClicked(func() {
-		num := func(e *gtk.Entry) int { n, _ := strconv.Atoi(strings.TrimSpace(e.Text())); return n }
-		v := core.VM{Name: strings.TrimSpace(name.Text()), MemoryMB: num(ram), CPUs: num(cpu), DiskGB: num(disk), ISO: strings.TrimSpace(iso.Text())}
+		text := func(e *gtk.Entry) string { return strings.TrimSpace(e.Text()) }
+		num := func(e *gtk.Entry) int { n, _ := strconv.Atoi(text(e)); return n }
+		v := core.VM{Name: text(name), MemoryMB: num(ram), CPUs: num(cpu), DiskGB: num(size), ISO: text(iso), DiskPath: text(path), Existing: use.Active()}
 		d.Close()
 		run("Tạo "+v.Name, func() error { return m.Create(v) })
 	})

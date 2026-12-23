@@ -85,7 +85,7 @@ var domainTmpl = template.Must(template.New("d").Funcs(template.FuncMap{
   <cpu mode='host-passthrough'/>
   <devices>
     <disk type='file' device='disk'>
-      <driver name='qemu' type='qcow2'/>
+      <driver name='qemu' type='{{x .Format}}'/>
       <source file='{{x .DiskPath}}'/>
       <target dev='vda' bus='virtio'/>
     </disk>
@@ -106,7 +106,7 @@ func (m *Manager) Create(v VM) error {
 	if !nameRe.MatchString(v.Name) {
 		return errors.New("tên chỉ gồm chữ không dấu, số, - và _")
 	}
-	if v.MemoryMB < 256 || v.CPUs < 1 || v.DiskGB < 1 {
+	if v.MemoryMB < 256 || v.CPUs < 1 || (!v.Existing && v.DiskGB < 1) {
 		return errors.New("RAM tối thiểu 256 MB, CPU và đĩa tối thiểu 1")
 	}
 	if v.ISO != "" {
@@ -120,7 +120,19 @@ func (m *Manager) Create(v VM) error {
 		d.Free()
 		return errors.New("tên VM đã tồn tại")
 	}
-	v.DiskPath = filepath.Join(m.dir, "disks", v.Name+".qcow2")
+	created := !v.Existing
+	if v.Existing {
+		f, gb, err := diskInfo(v.DiskPath)
+		if err != nil {
+			return err
+		}
+		v.Format, v.DiskGB = f, gb
+	} else {
+		v.Format = "qcow2"
+		if v.DiskPath == "" {
+			v.DiskPath = filepath.Join(m.dir, "disks", v.Name+".qcow2")
+		}
+	}
 	var b bytes.Buffer
 	data := struct {
 		VM
@@ -129,12 +141,16 @@ func (m *Manager) Create(v VM) error {
 	if err := domainTmpl.Execute(&b, data); err != nil {
 		return err
 	}
-	if err := createDisk(v.DiskPath, v.DiskGB); err != nil {
-		return err
+	if created {
+		if err := createDisk(v.DiskPath, v.DiskGB); err != nil {
+			return err
+		}
 	}
 	d, err := m.conn.DomainDefineXML(b.String())
 	if err != nil {
-		os.Remove(v.DiskPath)
+		if created {
+			os.Remove(v.DiskPath)
+		}
 		return err
 	}
 	defer d.Free()
@@ -215,5 +231,36 @@ func (m *Manager) RevertLatest(name string) error {
 		}
 		defer s.Free()
 		return s.RevertToSnapshot(0)
+	})
+}
+
+// Screenshot lưu ảnh màn hình VM đang chạy vào file path.
+func (m *Manager) Screenshot(name, path string) error {
+	return m.with(name, func(d *libvirt.Domain) error {
+		st, err := m.conn.NewStream(0)
+		if err != nil {
+			return err
+		}
+		defer st.Free()
+		if _, err := d.Screenshot(st, 0, 0); err != nil {
+			return err
+		}
+		var img []byte
+		buf := make([]byte, 64*1024)
+		for {
+			n, err := st.Recv(buf)
+			if err != nil {
+				st.Abort()
+				return err
+			}
+			if n == 0 {
+				break
+			}
+			img = append(img, buf[:n]...)
+		}
+		if err := st.Finish(); err != nil {
+			return err
+		}
+		return os.WriteFile(path, img, 0o600)
 	})
 }
