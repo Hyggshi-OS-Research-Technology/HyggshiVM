@@ -1,0 +1,219 @@
+package core
+
+import (
+	"bytes"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"sync"
+	"text/template"
+	"time"
+
+	"libvirt.org/go/libvirt"
+)
+
+type Manager struct {
+	conn    *libvirt.Connect
+	mu      sync.Mutex // bảo vệ cfg
+	cfg     Config
+	dir     string
+}
+
+type Info struct {
+	VM
+	Running bool
+}
+
+func NewManager() (*Manager, error) {
+	dir, err := dataDir()
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := loadConfig(filepath.Join(dir, "config.json"))
+	if err != nil {
+		return nil, fmt.Errorf("đọc config: %w", err)
+	}
+	conn, err := libvirt.NewConnect(cfg.URI)
+	if err != nil {
+		return nil, fmt.Errorf("kết nối libvirt: %w", err)
+	}
+	return &Manager{conn: conn, cfg: cfg, dir: dir}, nil
+}
+
+func (m *Manager) Close() { m.conn.Close() }
+func (m *Manager) URI() string { return m.cfg.URI }
+
+// List chỉ trả về các VM do Hyggshi tạo.
+func (m *Manager) List() []Info {
+	m.mu.Lock()
+	vms := make([]VM, 0, len(m.cfg.VMs))
+	for _, v := range m.cfg.VMs {
+		vms = append(vms, v)
+	}
+	m.mu.Unlock()
+	sort.Slice(vms, func(i, j int) bool { return vms[i].Name < vms[j].Name })
+
+	out := make([]Info, len(vms))
+	for i, v := range vms {
+		out[i] = Info{VM: v}
+		if d, err := m.conn.LookupDomainByName(v.Name); err == nil {
+			out[i].Running, _ = d.IsActive()
+			d.Free()
+		}
+	}
+	return out
+}
+
+var nameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$`)
+
+var domainTmpl = template.Must(template.New("d").Funcs(template.FuncMap{
+	"x": func(s string) string {
+		var b bytes.Buffer
+		xml.EscapeText(&b, []byte(s))
+		return b.String()
+	},
+}).Parse(`<domain type='kvm'>
+  <name>{{x .Name}}</name>
+  <memory unit='MiB'>{{.MemoryMB}}</memory>
+  <vcpu>{{.CPUs}}</vcpu>
+  <os><type arch='x86_64' machine='q35'>hvm</type><boot dev='hd'/><boot dev='cdrom'/></os>
+  <features><acpi/><apic/></features>
+  <cpu mode='host-passthrough'/>
+  <devices>
+    <disk type='file' device='disk'>
+      <driver name='qemu' type='qcow2'/>
+      <source file='{{x .DiskPath}}'/>
+      <target dev='vda' bus='virtio'/>
+    </disk>
+    {{if .ISO}}<disk type='file' device='cdrom'>
+      <source file='{{x .ISO}}'/>
+      <target dev='sda' bus='sata'/>
+      <readonly/>
+    </disk>{{end}}
+    {{if .System}}<interface type='network'><source network='default'/><model type='virtio'/></interface>
+    {{else}}<interface type='user'><model type='virtio'/></interface>{{end}}
+    <graphics type='vnc' autoport='yes'/>
+    <video><model type='virtio'/></video>
+    <input type='tablet' bus='usb'/>
+  </devices>
+</domain>`))
+
+func (m *Manager) Create(v VM) error {
+	if !nameRe.MatchString(v.Name) {
+		return errors.New("tên chỉ gồm chữ không dấu, số, - và _")
+	}
+	if v.MemoryMB < 256 || v.CPUs < 1 || v.DiskGB < 1 {
+		return errors.New("RAM tối thiểu 256 MB, CPU và đĩa tối thiểu 1")
+	}
+	if v.ISO != "" {
+		if _, err := os.Stat(v.ISO); err != nil {
+			return fmt.Errorf("không mở được ISO: %w", err)
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if d, err := m.conn.LookupDomainByName(v.Name); err == nil {
+		d.Free()
+		return errors.New("tên VM đã tồn tại")
+	}
+	v.DiskPath = filepath.Join(m.dir, "disks", v.Name+".qcow2")
+	var b bytes.Buffer
+	data := struct {
+		VM
+		System bool
+	}{v, m.cfg.URI == "qemu:///system"}
+	if err := domainTmpl.Execute(&b, data); err != nil {
+		return err
+	}
+	if err := createDisk(v.DiskPath, v.DiskGB); err != nil {
+		return err
+	}
+	d, err := m.conn.DomainDefineXML(b.String())
+	if err != nil {
+		os.Remove(v.DiskPath)
+		return err
+	}
+	defer d.Free()
+	m.cfg.VMs[v.Name] = v
+	return m.cfg.save(filepath.Join(m.dir, "config.json"))
+}
+
+func (m *Manager) with(name string, f func(*libvirt.Domain) error) error {
+	d, err := m.conn.LookupDomainByName(name)
+	if err != nil {
+		return err
+	}
+	defer d.Free()
+	return f(d)
+}
+
+// Network Manager: chế độ system cần mạng "default" đang bật.
+func (m *Manager) ensureNetwork() error {
+	if m.cfg.URI != "qemu:///system" {
+		return nil
+	}
+	n, err := m.conn.LookupNetworkByName("default")
+	if err != nil {
+		return err
+	}
+	defer n.Free()
+	if on, err := n.IsActive(); err != nil || on {
+		return err
+	}
+	return n.Create()
+}
+
+func (m *Manager) Start(name string) error {
+	if err := m.ensureNetwork(); err != nil {
+		return err
+	}
+	return m.with(name, (*libvirt.Domain).Create)
+}
+
+func (m *Manager) Shutdown(name string) error { return m.with(name, (*libvirt.Domain).Shutdown) }
+func (m *Manager) ForceOff(name string) error { return m.with(name, (*libvirt.Domain).Destroy) }
+
+// Delete gỡ VM nhưng giữ lại file ổ đĩa để tránh mất dữ liệu.
+func (m *Manager) Delete(name string) error {
+	err := m.with(name, func(d *libvirt.Domain) error {
+		if on, _ := d.IsActive(); on {
+			return errors.New("hãy tắt VM trước khi xoá")
+		}
+		return d.UndefineFlags(libvirt.DOMAIN_UNDEFINE_SNAPSHOTS_METADATA)
+	})
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.cfg.VMs, name)
+	return m.cfg.save(filepath.Join(m.dir, "config.json"))
+}
+
+// Snapshot Manager
+func (m *Manager) Snapshot(name string) error {
+	return m.with(name, func(d *libvirt.Domain) error {
+		x := fmt.Sprintf("<domainsnapshot><name>%s</name></domainsnapshot>", time.Now().Format("20060102-150405"))
+		s, err := d.CreateSnapshotXML(x, 0)
+		if err != nil {
+			return err
+		}
+		return s.Free()
+	})
+}
+
+// RevertLatest quay về snapshot hiện hành (mới tạo hoặc mới khôi phục).
+func (m *Manager) RevertLatest(name string) error {
+	return m.with(name, func(d *libvirt.Domain) error {
+		s, err := d.SnapshotCurrent(0)
+		if err != nil {
+			return err
+		}
+		defer s.Free()
+		return s.RevertToSnapshot(0)
+	})
+}

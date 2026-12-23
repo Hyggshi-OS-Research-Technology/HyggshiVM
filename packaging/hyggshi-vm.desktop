@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Hyggshi Virtual Machine
+Comment=Quản lý máy ảo QEMU/KVM
+Exec=hyggshi-vm
+Icon=hyggshi-vm
+Terminal=false
+Categories=System;Emulator;
