@@ -52,7 +52,7 @@ func build(app *gtk.Application, m *core.Manager) {
 	var vms []core.Info
 	var selected, last string
 	var shooting bool
-	shot := filepath.Join(os.TempDir(), fmt.Sprintf("hyggshi-%d.img", os.Getpid()))
+	shot := filepath.Join(os.TempDir(), fmt.Sprintf("hyggshi-%d.png", os.Getpid()))
 
 	show := func() {
 		for _, v := range vms {
@@ -77,7 +77,9 @@ func build(app *gtk.Application, m *core.Manager) {
 				err := m.Screenshot(name, shot)
 				glib.IdleAdd(func() {
 					shooting = false
-					if err == nil && name == selected {
+					if err != nil {
+						status.SetText("Xem trước lỗi: " + err.Error())
+					} else if name == selected {
 						preview.SetFilename(shot)
 					}
 				})

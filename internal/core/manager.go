@@ -261,6 +261,10 @@ func (m *Manager) Screenshot(name, path string) error {
 		if err := st.Finish(); err != nil {
 			return err
 		}
+		img, err = toPNG(img)
+		if err != nil {
+			return err
+		}
 		return os.WriteFile(path, img, 0o600)
 	})
 }
