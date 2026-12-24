@@ -31,3 +31,44 @@ func diskInfo(path string) (string, int, error) {
 	err = json.Unmarshal(out, &i)
 	return i.Format, int(i.Size >> 30), err
 }
+
+// diskSnapshot: op là -c (tạo), -a (khôi phục) hoặc -d (xoá).
+func diskSnapshot(path, op, name string) error {
+	if op == "-c" {
+		old, err := diskSnapshots(path)
+		if err != nil {
+			return err
+		}
+		for _, s := range old {
+			if s.Name == name {
+				return fmt.Errorf("đã có snapshot tên %q", name)
+			}
+		}
+	}
+	out, err := exec.Command("qemu-img", "snapshot", op, name, path).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("qemu-img: %v: %s", err, out)
+	}
+	return nil
+}
+
+func diskSnapshots(path string) ([]Snap, error) {
+	out, err := exec.Command("qemu-img", "info", "-U", "--output=json", path).Output()
+	if err != nil {
+		return nil, fmt.Errorf("không đọc được snapshot: %w", err)
+	}
+	var i struct {
+		Snapshots []struct {
+			Name string `json:"name"`
+			Date int64  `json:"date-sec"`
+		} `json:"snapshots"`
+	}
+	if err := json.Unmarshal(out, &i); err != nil {
+		return nil, err
+	}
+	var res []Snap
+	for _, s := range i.Snapshots {
+		res = append(res, Snap{Name: s.Name, Created: s.Date})
+	}
+	return res, nil
+}

@@ -41,11 +41,16 @@ func settingsDialog(win *gtk.ApplicationWindow, m *core.Manager, run runner, v c
 	d, box := newDialog(win, "Cài đặt "+v.Name)
 	ram := addEntry(box, "RAM (MB)", strconv.Itoa(v.MemoryMB))
 	cpu := addEntry(box, "Số CPU", strconv.Itoa(v.CPUs))
+	desktop := gtk.NewCheckButtonWithLabel("Âm thanh và clipboard (SPICE)")
+	desktop.SetActive(v.Desktop)
+	box.Append(desktop)
+	forwards := addEntry(box, "Port forwarding, máy thật:máy ảo (vd 2222:22)", v.Forwards)
 	addButton(box, "Lưu", func() {
+		on, ports := desktop.Active(), forwards.Text()
 		mem, _ := strconv.Atoi(ram.Text())
 		n, _ := strconv.Atoi(cpu.Text())
 		d.Close()
-		run("Lưu cấu hình "+v.Name, func() error { return m.Update(v.Name, mem, n) })
+		run("Lưu cấu hình "+v.Name, func() error { return m.Update(v.Name, mem, n, on, ports) })
 	})
 	d.Present()
 }
@@ -53,7 +58,7 @@ func settingsDialog(win *gtk.ApplicationWindow, m *core.Manager, run runner, v c
 func snapshotDialog(win *gtk.ApplicationWindow, m *core.Manager, run runner, vm string) {
 	d, box := newDialog(win, "Snapshot của "+vm)
 	name := addEntry(box, "Tên (bỏ trống để đặt tự động)", "")
-	desc := addEntry(box, "Mô tả", "")
+	desc := addEntry(box, "Mô tả (VM UEFI không lưu mô tả, phải tắt máy khi chụp)", "")
 	// đóng hộp thoại trước khi chạy, mở lại sẽ thấy danh sách mới
 	act := func(label string, op func() error) {
 		d.Close()
@@ -98,5 +103,18 @@ func deleteDialog(win *gtk.ApplicationWindow, m *core.Manager, run runner, v cor
 		d.Close()
 		run("Xoá "+v.Name, func() error { return m.Delete(v.Name, remove) })
 	})
+	d.Present()
+}
+
+func copyDialog(win *gtk.ApplicationWindow, m *core.Manager, run runner, vm string) {
+	d, box := newDialog(win, "Nhân bản / đổi tên "+vm)
+	name := addEntry(box, "Tên mới (VM phải đang tắt)", vm+"-copy")
+	act := func(label string, op func(string, string) error) {
+		n := name.Text()
+		d.Close()
+		run(label+" "+vm, func() error { return op(vm, n) })
+	}
+	addButton(box, "Nhân bản", func() { act("Nhân bản", m.Clone) })
+	addButton(box, "Đổi tên", func() { act("Đổi tên", m.Rename) })
 	d.Present()
 }

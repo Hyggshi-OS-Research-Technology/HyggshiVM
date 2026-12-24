@@ -16,6 +16,9 @@ type VM struct {
 	DiskPath string `json:"disk_path"`
 	ISO      string `json:"iso,omitempty"`
 	Format   string `json:"format,omitempty"`
+	UEFI     bool   `json:"uefi,omitempty"`
+	Desktop  bool   `json:"desktop,omitempty"` // SPICE: âm thanh, clipboard
+	Forwards string `json:"forwards,omitempty"`
 	Existing bool   `json:"existing,omitempty"`
 }
 

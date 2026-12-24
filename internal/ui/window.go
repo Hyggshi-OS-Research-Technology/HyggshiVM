@@ -63,7 +63,11 @@ func build(app *gtk.Application, m *core.Manager) {
 			if iso == "" {
 				iso = "không có"
 			}
-			info.SetText(fmt.Sprintf("%s\nCPU: %d\nRAM: %d MB\nỔ đĩa: %d GB, %s\nISO: %s", v.Name, v.CPUs, v.MemoryMB, v.DiskGB, v.DiskPath, iso))
+			fw := "BIOS"
+			if v.UEFI {
+				fw = "UEFI"
+			}
+			info.SetText(fmt.Sprintf("%s\nCPU: %d\nRAM: %d MB\nỔ đĩa: %d GB, %s\nISO: %s\nFirmware: %s", v.Name, v.CPUs, v.MemoryMB, v.DiskGB, v.DiskPath, iso, fw))
 			if !v.Running {
 				preview.SetPaintable(nil)
 				return
@@ -138,6 +142,10 @@ func build(app *gtk.Application, m *core.Manager) {
 	add := gtk.NewButtonWithLabel("Tạo VM")
 	add.ConnectClicked(func() { createDialog(win, m, run, "") })
 	bar.PackStart(add)
+	imp := gtk.NewButtonWithLabel("Nhập")
+	imp.SetTooltipText("Thêm các VM có sẵn trong libvirt")
+	imp.ConnectClicked(func() { run("Nhập VM", m.Import) })
+	bar.PackStart(imp)
 	button := func(label, icon string, op func(string) error) {
 		b := gtk.NewButtonFromIconName(icon)
 		b.SetTooltipText(label)
@@ -172,6 +180,7 @@ func build(app *gtk.Application, m *core.Manager) {
 		})
 		bar.PackStart(b)
 	}
+	dialog("Nhân bản / đổi tên", "edit-copy-symbolic", func(v core.Info) { copyDialog(win, m, run, v.Name) })
 	dialog("Cài đặt", "emblem-system-symbolic", func(v core.Info) { settingsDialog(win, m, run, v) })
 	dialog("Snapshot", "camera-photo-symbolic", func(v core.Info) { snapshotDialog(win, m, run, v.Name) })
 	dialog("Xoá VM", "user-trash-symbolic", func(v core.Info) { deleteDialog(win, m, run, v) })
@@ -250,6 +259,9 @@ func createDialog(parent *gtk.ApplicationWindow, m *core.Manager, run runner, dr
 	name := field("Tên", "")
 	ram := field("RAM (MB)", "2048")
 	cpu := field("Số CPU", "2")
+	label("Firmware (không đổi được sau khi tạo)")
+	firmware := gtk.NewDropDownFromStrings([]string{"BIOS", "UEFI"})
+	box.Append(firmware)
 	iso := picker("File ISO cài đặt", func() gtk.FileChooserAction { return gtk.FileChooserActionOpen })
 	use := gtk.NewCheckButtonWithLabel("Dùng ổ đĩa có sẵn")
 	box.Append(use)
@@ -270,11 +282,15 @@ func createDialog(parent *gtk.ApplicationWindow, m *core.Manager, run runner, dr
 		path.SetText(dropped)
 	}
 
+	desktop := gtk.NewCheckButtonWithLabel("Âm thanh và clipboard (SPICE)")
+	desktop.SetActive(true)
+	box.Append(desktop)
+	forwards := field("Port forwarding, máy thật:máy ảo (vd 2222:22)", "")
 	ok := gtk.NewButtonWithLabel("Tạo")
 	ok.ConnectClicked(func() {
 		text := func(e *gtk.Entry) string { return strings.TrimSpace(e.Text()) }
 		num := func(e *gtk.Entry) int { n, _ := strconv.Atoi(text(e)); return n }
-		v := core.VM{Name: text(name), MemoryMB: num(ram), CPUs: num(cpu), DiskGB: num(size), ISO: text(iso), DiskPath: text(path), Existing: use.Active()}
+		v := core.VM{Name: text(name), MemoryMB: num(ram), CPUs: num(cpu), DiskGB: num(size), ISO: text(iso), DiskPath: text(path), Existing: use.Active(), UEFI: firmware.Selected() == 1, Desktop: desktop.Active(), Forwards: text(forwards)}
 		d.Close()
 		run("Tạo "+v.Name, func() error { return m.Create(v) })
 	})

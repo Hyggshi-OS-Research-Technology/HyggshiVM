@@ -81,7 +81,7 @@ var domainTmpl = template.Must(template.New("d").Funcs(template.FuncMap{
   <name>{{x .Name}}</name>
   <memory unit='MiB'>{{.MemoryMB}}</memory>
   <vcpu>{{.CPUs}}</vcpu>
-  <os><type arch='x86_64' machine='q35'>hvm</type><boot dev='hd'/><boot dev='cdrom'/></os>
+  <os{{if .UEFI}} firmware='efi'{{end}}><type arch='x86_64' machine='q35'>hvm</type>{{if .UEFI}}<firmware><feature enabled='no' name='secure-boot'/></firmware>{{end}}<boot dev='hd'/><boot dev='cdrom'/></os>
   <features><acpi/><apic/></features>
   <cpu mode='host-passthrough'/>
   <devices>
@@ -137,12 +137,12 @@ func (m *Manager) Create(v VM) error {
 			v.DiskPath = filepath.Join(m.dir, "disks", v.Name+".qcow2")
 		}
 	}
-	var b bytes.Buffer
-	data := struct {
-		VM
-		System bool
-	}{v, m.cfg.URI == "qemu:///system"}
-	if err := domainTmpl.Execute(&b, data); err != nil {
+	x, err := domainXML(v, m.cfg.URI == "qemu:///system")
+	if err != nil {
+		return err
+	}
+	x, err = applyExtras(x, v.Desktop, v.Forwards, m.cfg.URI == "qemu:///system")
+	if err != nil {
 		return err
 	}
 	if created {
@@ -150,7 +150,7 @@ func (m *Manager) Create(v VM) error {
 			return err
 		}
 	}
-	d, err := m.conn.DomainDefineXML(b.String())
+	d, err := m.conn.DomainDefineXML(x)
 	if err != nil {
 		if created {
 			os.Remove(v.DiskPath)
@@ -161,7 +161,7 @@ func (m *Manager) Create(v VM) error {
 	m.cfg.VMs[v.Name] = v
 	if err := m.cfg.save(filepath.Join(m.dir, "config.json")); err != nil {
 		delete(m.cfg.VMs, v.Name)
-		if uerr := d.Undefine(); uerr != nil {
+		if uerr := d.UndefineFlags(libvirt.DOMAIN_UNDEFINE_NVRAM); uerr != nil {
 			return errors.Join(err, uerr)
 		}
 		if created {
@@ -216,7 +216,7 @@ func (m *Manager) Delete(name string, removeDisk bool) error {
 		if on, err := d.IsActive(); err != nil || on {
 			return errors.Join(errors.New("hãy tắt VM trước khi xoá"), err)
 		}
-		return d.UndefineFlags(libvirt.DOMAIN_UNDEFINE_SNAPSHOTS_METADATA)
+		return d.UndefineFlags(libvirt.DOMAIN_UNDEFINE_SNAPSHOTS_METADATA | libvirt.DOMAIN_UNDEFINE_NVRAM)
 	})
 	if err != nil {
 		return err
@@ -242,7 +242,7 @@ func checkResources(memMB, cpus int) error {
 }
 
 // Update đổi RAM và CPU của VM đang tắt.
-func (m *Manager) Update(name string, memMB, cpus int) error {
+func (m *Manager) Update(name string, memMB, cpus int, desktop bool, forwards string) error {
 	if err := checkResources(memMB, cpus); err != nil {
 		return err
 	}
@@ -256,6 +256,19 @@ func (m *Manager) Update(name string, memMB, cpus int) error {
 		if on, err := d.IsActive(); err != nil || on {
 			return errors.Join(errors.New("hãy tắt VM trước khi sửa"), err)
 		}
+		old, err := d.GetXMLDesc(libvirt.DOMAIN_XML_INACTIVE | libvirt.DOMAIN_XML_SECURE)
+		if err != nil {
+			return err
+		}
+		x, err := applyExtras(old, desktop, forwards, m.cfg.URI == "qemu:///system")
+		if err != nil {
+			return err
+		}
+		nd, err := m.conn.DomainDefineXML(x)
+		if err != nil {
+			return err
+		}
+		nd.Free()
 		kib := uint64(memMB) * 1024
 		for _, f := range []libvirt.DomainMemoryModFlags{libvirt.DOMAIN_MEM_CONFIG | libvirt.DOMAIN_MEM_MAXIMUM, libvirt.DOMAIN_MEM_CONFIG} {
 			if err := d.SetMemoryFlags(kib, f); err != nil {
@@ -272,7 +285,7 @@ func (m *Manager) Update(name string, memMB, cpus int) error {
 	if err != nil {
 		return err
 	}
-	v.MemoryMB, v.CPUs = memMB, cpus
+	v.MemoryMB, v.CPUs, v.Desktop, v.Forwards = memMB, cpus, desktop, forwards
 	m.cfg.VMs[name] = v
 	return m.cfg.save(filepath.Join(m.dir, "config.json"))
 }
@@ -313,4 +326,13 @@ func (m *Manager) Screenshot(name, path string) error {
 		}
 		return os.WriteFile(path, img, 0o600)
 	})
+}
+
+func domainXML(v VM, system bool) (string, error) {
+	var b bytes.Buffer
+	err := domainTmpl.Execute(&b, struct {
+		VM
+		System bool
+	}{v, system})
+	return b.String(), err
 }

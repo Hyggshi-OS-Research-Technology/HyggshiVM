@@ -2,7 +2,7 @@
 
 ## Cài đặt (Ubuntu/Debian)
     sudo apt install golang-go build-essential pkg-config libgtk-4-dev libgirepository1.0-dev \
-      libvirt-dev libvirt-daemon-system qemu-system-x86 qemu-utils virt-viewer
+      libvirt-dev libvirt-daemon-system qemu-system-x86 qemu-utils virt-viewer ovmf qemu-system-modules-spice
     sudo usermod -aG kvm,libvirt $USER   # rồi đăng nhập lại
 
 ## Chạy
@@ -24,3 +24,6 @@ Workflow `.github/workflows/build.yml` build AppImage khi push, mở PR hoặc c
     ./Hyggshi-VM-x86_64.AppImage
 
 Máy chạy vẫn cần cài libvirt, QEMU/KVM, qemu-img và virt-viewer.
+
+## Clipboard
+Cài trong máy ảo Linux rồi khởi động lại: `sudo apt install spice-vdagent`
