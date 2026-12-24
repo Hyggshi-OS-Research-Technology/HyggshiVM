@@ -76,13 +76,16 @@ func TestParseDomain(t *testing.T) {
 
 func TestApplyExtras(t *testing.T) {
 	base, _ := domainXML(VM{Name: "t", MemoryMB: 512, CPUs: 1, DiskPath: "/d", Format: "qcow2"}, false)
-	on, err := applyExtras(base, true, "2222:22", false)
-	if err != nil || !strings.Contains(on, "type='spice'") || !strings.Contains(on, "127.0.0.1:2222-:22") || strings.Contains(on, "<interface") {
+	on, err := applyExtras(base, true, "2222:22", 2, "046d:c534", false)
+	if err != nil || !strings.Contains(on, "type='spice'") || !strings.Contains(on, "127.0.0.1:2222-:22") || !strings.Contains(on, "heads='2'") || !strings.Contains(on, "0x046d") || strings.Contains(on, "<interface") {
 		t.Fatal(on, err)
 	}
-	off, err := applyExtras(on, false, "", false)
+	off, err := applyExtras(on, false, "", 1, "", false)
 	if err != nil || strings.Contains(off, "spice") || strings.Contains(off, "hostfwd") || !strings.Contains(off, "<interface type='user'>") {
 		t.Fatal(off, err)
+	}
+	if strings.Contains(off, "ua-hyggshi-usb-") || !strings.Contains(off, "heads='1'") {
+		t.Fatal(off)
 	}
 	for _, x := range []string{on, off} {
 		if _, err := exec.LookPath("virt-xml-validate"); err == nil {
@@ -95,6 +98,11 @@ func TestApplyExtras(t *testing.T) {
 	}
 	for _, bad := range []string{"22:22", "2222", "2222:22,2222:80", "2222:22,x"} {
 		if _, err := parseForwards(bad); err == nil {
+			t.Fatal(bad)
+		}
+	}
+	for _, bad := range []string{"1234", "zzzz:0001", "1234:0001,1234:0001"} {
+		if _, err := usbHostdevXML(bad); err == nil {
 			t.Fatal(bad)
 		}
 	}

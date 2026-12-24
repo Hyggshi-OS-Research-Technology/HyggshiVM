@@ -44,13 +44,16 @@ func settingsDialog(win *gtk.ApplicationWindow, m *core.Manager, run runner, v c
 	desktop := gtk.NewCheckButtonWithLabel("Âm thanh và clipboard (SPICE)")
 	desktop.SetActive(v.Desktop)
 	box.Append(desktop)
+	displays := addEntry(box, "Số màn hình VirtIO (1–4)", strconv.Itoa(max(v.Displays, 1)))
+	usb := addEntry(box, "USB passthrough vendor:product, cách nhau bằng dấu phẩy (lsusb)", v.USB)
 	forwards := addEntry(box, "Port forwarding, máy thật:máy ảo (vd 2222:22)", v.Forwards)
 	addButton(box, "Lưu", func() {
-		on, ports := desktop.Active(), forwards.Text()
+		on, ports, usbIDs := desktop.Active(), forwards.Text(), usb.Text()
 		mem, _ := strconv.Atoi(ram.Text())
 		n, _ := strconv.Atoi(cpu.Text())
+		headCount, _ := strconv.Atoi(displays.Text())
 		d.Close()
-		run("Lưu cấu hình "+v.Name, func() error { return m.Update(v.Name, mem, n, on, ports) })
+		run("Lưu cấu hình "+v.Name, func() error { return m.Update(v.Name, mem, n, on, ports, headCount, usbIDs) })
 	})
 	d.Present()
 }

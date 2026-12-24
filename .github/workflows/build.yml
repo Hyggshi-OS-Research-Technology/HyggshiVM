@@ -33,11 +33,15 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libgtk-4-dev \
-            libgirepository1.0-dev libvirt-dev librsvg2-dev patchelf file
+            libgirepository1.0-dev libvirt-dev librsvg2-dev patchelf file qemu-utils
+
+      - name: Kiểm thử
+        run: |
+          go mod tidy
+          go test ./...
 
       - name: Build
         run: |
-          go mod tidy
           go build -trimpath -ldflags="-s -w" -o hyggshi-vm ./cmd/hyggshi-vm
 
       - name: Đóng gói AppImage

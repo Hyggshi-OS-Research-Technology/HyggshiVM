@@ -14,6 +14,9 @@ var (
 	spiceChRe  = regexp.MustCompile(`(?s)<channel type='spicevmc'>.*?</channel>`)
 	qemuCmdRe  = regexp.MustCompile(`(?s)<qemu:commandline>.*?</qemu:commandline>`)
 	userNetRe  = regexp.MustCompile(`(?s)<interface type='user'>.*?</interface>`)
+	usbHostRe  = regexp.MustCompile(`(?s)<hostdev\b[^>]*>.*?</hostdev>`)
+	virtioModelRe = regexp.MustCompile(`<model\s+type=('virtio'|"virtio")[^>]*/>`)
+	headsAttrRe   = regexp.MustCompile(`\s+heads=('[0-9]+'|"[0-9]+")`)
 )
 
 // parseForwards đọc "2222:22, 8080:80" (cổng máy thật:cổng máy ảo).
@@ -37,11 +40,33 @@ func parseForwards(s string) (string, error) {
 }
 
 // applyExtras sửa XML tại chỗ để giữ nguyên phần cứng khác của VM.
-func applyExtras(x string, desktop bool, forwards string, system bool) (string, error) {
+func applyExtras(x string, desktop bool, forwards string, displays int, usb string, system bool) (string, error) {
 	rules, err := parseForwards(forwards)
 	if err != nil {
 		return "", err
 	}
+	if displays < 1 || displays > 4 {
+		return "", errors.New("số màn hình phải từ 1 đến 4")
+	}
+	usbXML, err := usbHostdevXML(usb)
+	if err != nil {
+		return "", err
+	}
+	x = usbHostRe.ReplaceAllStringFunc(x, func(block string) string {
+		if strings.Contains(block, "ua-hyggshi-usb-") {
+			return ""
+		}
+		return block
+	})
+	models := virtioModelRe.FindAllStringIndex(x, -1)
+	if len(models) == 0 {
+		return "", errors.New("không tìm thấy model video VirtIO để cấu hình màn hình")
+	}
+	loc := models[0]
+	model := x[loc[0]:loc[1]]
+	model = headsAttrRe.ReplaceAllString(model, "")
+	model = strings.TrimSuffix(model, "/>") + fmt.Sprintf(" heads='%d'/>", displays)
+	x = x[:loc[0]] + model + x[loc[1]:]
 	var add string
 	if desktop != strings.Contains(x, "<graphics type='spice'") {
 		x = graphicsRe.ReplaceAllString(x, "")
@@ -78,6 +103,30 @@ func applyExtras(x string, desktop bool, forwards string, system bool) (string, 
 	} else if had {
 		add += "<interface type='user'><model type='virtio'/></interface>"
 	}
-	x = strings.Replace(x, "</devices>", add+"</devices>", 1)
+	x = strings.Replace(x, "</devices>", usbXML+add+"</devices>", 1)
 	return strings.Replace(x, "</domain>", cmd+"</domain>", 1), nil
+}
+
+func usbHostdevXML(s string) (string, error) {
+	var out string
+	seen := map[string]bool{}
+	for _, item := range strings.Split(s, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		vendor, product, ok := strings.Cut(item, ":")
+		if !ok || len(vendor) != 4 || len(product) != 4 || seen[item] {
+			return "", fmt.Errorf("USB không hợp lệ %q (dạng vendor:product, ví dụ 046d:c534)", item)
+		}
+		if _, err := strconv.ParseUint(vendor, 16, 16); err != nil {
+			return "", fmt.Errorf("vendor ID USB không hợp lệ: %q", vendor)
+		}
+		if _, err := strconv.ParseUint(product, 16, 16); err != nil {
+			return "", fmt.Errorf("product ID USB không hợp lệ: %q", product)
+		}
+		seen[item] = true
+		out += fmt.Sprintf("<hostdev mode='subsystem' type='usb' managed='yes'><source><vendor id='0x%s'/><product id='0x%s'/></source><alias name='ua-hyggshi-usb-%s-%s'/></hostdev>", vendor, product, vendor, product)
+	}
+	return out, nil
 }

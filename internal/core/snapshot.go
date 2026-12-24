@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -113,6 +114,9 @@ func (m *Manager) isUEFI(name string) bool { return m.vm(name).UEFI }
 
 func (m *Manager) offline(name, op, snap string) error {
 	v := m.vm(name)
+	if v.Format != "qcow2" {
+		return fmt.Errorf("snapshot offline yêu cầu ổ qcow2; định dạng hiện tại là %q", v.Format)
+	}
 	return m.with(name, func(d *libvirt.Domain) error {
 		on, err := d.IsActive()
 		if err != nil {

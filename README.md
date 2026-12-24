@@ -16,6 +16,17 @@ Mặc định dùng qemu:///session (không cần root, mạng user-mode).
 Muốn dùng qemu:///system, thêm "uri" vào config.json; khi đó thư mục
 chứa đĩa và ISO phải cho phép người dùng của QEMU truy cập.
 
+## USB và nhiều màn hình
+Trong **Cài đặt**, có thể đặt 1–4 màn hình VirtIO và truyền USB qua ID
+`vendor:product` lấy từ `lsusb` (ví dụ `046d:c534`). Thiết bị USB cần có quyền
+truy cập từ libvirt/QEMU; một số thiết bị sẽ bị ngắt khỏi host khi VM chạy.
+
+## Backup VM
+Tắt VM trước khi export. Gói `.hvmbackup` chứa cấu hình và bản ổ đĩa qcow2
+độc lập (đã flatten backing chain); ISO không được đóng gói vì thường lớn và
+phụ thuộc host. Dùng nút **Export backup** và **Nhập backup** trong ứng dụng.
+Khi nhập, đặt tên VM mới; file backup gốc không bị thay đổi.
+
 ## AppImage
 Workflow `.github/workflows/build.yml` build AppImage khi push, mở PR hoặc chạy tay
 (tải ở tab Actions, mục Artifacts). Push tag dạng v0.1.0 sẽ tạo GitHub Release.

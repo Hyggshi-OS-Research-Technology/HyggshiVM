@@ -98,7 +98,7 @@ var domainTmpl = template.Must(template.New("d").Funcs(template.FuncMap{
     {{if .System}}<interface type='network'><source network='default'/><model type='virtio'/></interface>
     {{else}}<interface type='user'><model type='virtio'/></interface>{{end}}
     <graphics type='vnc' autoport='yes'/>
-    <video><model type='virtio'/></video>
+    <video><model type='virtio' heads='{{if .Displays}}{{.Displays}}{{else}}1{{end}}'/></video>
     <input type='tablet' bus='usb'/>
   </devices>
 </domain>`))
@@ -106,6 +106,12 @@ var domainTmpl = template.Must(template.New("d").Funcs(template.FuncMap{
 func (m *Manager) Create(v VM) error {
 	if !nameRe.MatchString(v.Name) {
 		return errors.New("tên chỉ gồm chữ không dấu, số, - và _")
+	}
+	if v.Displays == 0 {
+		v.Displays = 1
+	}
+	if v.Displays < 1 || v.Displays > 4 {
+		return errors.New("số màn hình phải từ 1 đến 4")
 	}
 	if err := checkResources(v.MemoryMB, v.CPUs); err != nil {
 		return err
@@ -141,7 +147,7 @@ func (m *Manager) Create(v VM) error {
 	if err != nil {
 		return err
 	}
-	x, err = applyExtras(x, v.Desktop, v.Forwards, m.cfg.URI == "qemu:///system")
+	x, err = applyExtras(x, v.Desktop, v.Forwards, v.Displays, v.USB, m.cfg.URI == "qemu:///system")
 	if err != nil {
 		return err
 	}
@@ -242,9 +248,12 @@ func checkResources(memMB, cpus int) error {
 }
 
 // Update đổi RAM và CPU của VM đang tắt.
-func (m *Manager) Update(name string, memMB, cpus int, desktop bool, forwards string) error {
+func (m *Manager) Update(name string, memMB, cpus int, desktop bool, forwards string, displays int, usb string) error {
 	if err := checkResources(memMB, cpus); err != nil {
 		return err
+	}
+	if displays < 1 || displays > 4 {
+		return errors.New("số màn hình phải từ 1 đến 4")
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -260,7 +269,7 @@ func (m *Manager) Update(name string, memMB, cpus int, desktop bool, forwards st
 		if err != nil {
 			return err
 		}
-		x, err := applyExtras(old, desktop, forwards, m.cfg.URI == "qemu:///system")
+		x, err := applyExtras(old, desktop, forwards, displays, usb, m.cfg.URI == "qemu:///system")
 		if err != nil {
 			return err
 		}
@@ -285,7 +294,7 @@ func (m *Manager) Update(name string, memMB, cpus int, desktop bool, forwards st
 	if err != nil {
 		return err
 	}
-	v.MemoryMB, v.CPUs, v.Desktop, v.Forwards = memMB, cpus, desktop, forwards
+	v.MemoryMB, v.CPUs, v.Desktop, v.Forwards, v.Displays, v.USB = memMB, cpus, desktop, forwards, displays, usb
 	m.cfg.VMs[name] = v
 	return m.cfg.save(filepath.Join(m.dir, "config.json"))
 }

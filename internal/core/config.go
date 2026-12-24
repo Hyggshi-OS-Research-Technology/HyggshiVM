@@ -19,6 +19,8 @@ type VM struct {
 	UEFI     bool   `json:"uefi,omitempty"`
 	Desktop  bool   `json:"desktop,omitempty"` // SPICE: âm thanh, clipboard
 	Forwards string `json:"forwards,omitempty"`
+	Displays int    `json:"displays,omitempty"`
+	USB      string `json:"usb,omitempty"` // danh sách vendor:product
 	Existing bool   `json:"existing,omitempty"`
 }
 

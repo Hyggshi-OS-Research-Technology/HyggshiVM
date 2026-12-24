@@ -98,6 +98,25 @@ func parseDomain(data string) (VM, error) {
 				File string `xml:"file,attr"`
 			} `xml:"source"`
 		} `xml:"devices>disk"`
+		Video []struct {
+			Model struct {
+				Heads int `xml:"heads,attr"`
+			} `xml:"model"`
+		} `xml:"devices>video"`
+		USB []struct {
+			Type  string `xml:"type,attr"`
+			Alias struct {
+				Name string `xml:"name,attr"`
+			} `xml:"alias"`
+			Source struct {
+				Vendor struct {
+					ID string `xml:"id,attr"`
+				} `xml:"vendor"`
+				Product struct {
+					ID string `xml:"id,attr"`
+				} `xml:"product"`
+			} `xml:"source"`
+		} `xml:"devices>hostdev"`
 	}
 	if err := xml.Unmarshal([]byte(data), &d); err != nil {
 		return VM{}, err
@@ -105,6 +124,17 @@ func parseDomain(data string) (VM, error) {
 	v := VM{Name: d.Name, MemoryMB: d.Memory / 1024, CPUs: d.CPUs, Existing: true,
 		UEFI: d.OS.Firmware == "efi" || d.OS.Loader.Type == "pflash"}
 	v.Desktop = strings.Contains(data, "<graphics type='spice'")
+	v.Displays = 1
+	if len(d.Video) > 0 && d.Video[0].Model.Heads > 0 {
+		v.Displays = d.Video[0].Model.Heads
+	}
+	for _, h := range d.USB {
+		if h.Type == "usb" && strings.HasPrefix(h.Alias.Name, "ua-hyggshi-usb-") &&
+			h.Source.Vendor.ID != "" && h.Source.Product.ID != "" {
+			v.USB += strings.TrimPrefix(h.Source.Vendor.ID, "0x") + ":" + strings.TrimPrefix(h.Source.Product.ID, "0x") + ","
+		}
+	}
+	v.USB = strings.TrimSuffix(v.USB, ",")
 	for _, x := range d.Disks {
 		if x.Device == "cdrom" {
 			v.ISO = x.Source.File

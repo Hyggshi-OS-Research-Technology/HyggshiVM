@@ -144,8 +144,11 @@ func build(app *gtk.Application, m *core.Manager) {
 	bar.PackStart(add)
 	imp := gtk.NewButtonWithLabel("Nhập")
 	imp.SetTooltipText("Thêm các VM có sẵn trong libvirt")
-	imp.ConnectClicked(func() { run("Nhập VM", m.Import) })
+	imp.ConnectClicked(func() { run("Nhập VM từ libvirt", m.Import) })
 	bar.PackStart(imp)
+	backupImport := gtk.NewButtonWithLabel("Nhập backup")
+	backupImport.ConnectClicked(func() { importBackupDialog(win, m, run) })
+	bar.PackStart(backupImport)
 	button := func(label, icon string, op func(string) error) {
 		b := gtk.NewButtonFromIconName(icon)
 		b.SetTooltipText(label)
@@ -183,6 +186,17 @@ func build(app *gtk.Application, m *core.Manager) {
 	dialog("Nhân bản / đổi tên", "edit-copy-symbolic", func(v core.Info) { copyDialog(win, m, run, v.Name) })
 	dialog("Cài đặt", "emblem-system-symbolic", func(v core.Info) { settingsDialog(win, m, run, v) })
 	dialog("Snapshot", "camera-photo-symbolic", func(v core.Info) { snapshotDialog(win, m, run, v.Name) })
+	dialog("Export backup", "document-save-symbolic", func(v core.Info) {
+		chooser := gtk.NewFileChooserNative("Export backup của "+v.Name, win, gtk.FileChooserActionSave, "Lưu", "Huỷ")
+		chooser.SetCurrentName(v.Name + ".hvmbackup")
+		chooser.ConnectResponse(func(id int) {
+			if id == int(gtk.ResponseAccept) && chooser.File() != nil {
+				path, name := chooser.File().Path(), v.Name
+				run("Export backup "+name, func() error { return m.Export(name, path) })
+			}
+		})
+		chooser.Show()
+	})
 	dialog("Xoá VM", "user-trash-symbolic", func(v core.Info) { deleteDialog(win, m, run, v) })
 	win.SetTitlebar(bar)
 
@@ -213,6 +227,47 @@ func build(app *gtk.Application, m *core.Manager) {
 	refresh()
 	glib.TimeoutSecondsAdd(2, func() bool { refresh(); return true })
 	win.Present()
+}
+
+func importBackupDialog(parent *gtk.ApplicationWindow, m *core.Manager, run runner) {
+	d := gtk.NewWindow()
+	d.SetTitle("Nhập backup VM")
+	d.SetTransientFor(&parent.Window)
+	d.SetModal(true)
+	box := gtk.NewBox(gtk.OrientationVertical, 6)
+	margins(box)
+	nameLabel := gtk.NewLabel("Tên VM mới")
+	nameLabel.SetXAlign(0)
+	name := gtk.NewEntry()
+	name.SetText("vm-import")
+	pathLabel := gtk.NewLabel("Chưa chọn file backup")
+	pathLabel.SetXAlign(0)
+	pathLabel.SetWrap(true)
+	var path string
+	choose := gtk.NewButtonWithLabel("Chọn file backup…")
+	choose.ConnectClicked(func() {
+		chooser := gtk.NewFileChooserNative("Chọn gói backup Hyggshi", d, gtk.FileChooserActionOpen, "Chọn", "Huỷ")
+		chooser.ConnectResponse(func(id int) {
+			if id == int(gtk.ResponseAccept) && chooser.File() != nil {
+				path = chooser.File().Path()
+				pathLabel.SetText(path)
+			}
+		})
+		chooser.Show()
+	})
+	importButton := gtk.NewButtonWithLabel("Nhập VM")
+	importButton.ConnectClicked(func() {
+		backup, vmName := path, name.Text()
+		d.Close()
+		run("Nhập backup "+vmName, func() error { return m.ImportBackup(backup, vmName) })
+	})
+	box.Append(nameLabel)
+	box.Append(name)
+	box.Append(pathLabel)
+	box.Append(choose)
+	box.Append(importButton)
+	d.SetChild(box)
+	d.Present()
 }
 
 func createDialog(parent *gtk.ApplicationWindow, m *core.Manager, run runner, dropped string) {
