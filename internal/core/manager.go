@@ -9,10 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"sync"
 	"text/template"
-	"time"
 
 	"libvirt.org/go/libvirt"
 )
@@ -107,8 +107,11 @@ func (m *Manager) Create(v VM) error {
 	if !nameRe.MatchString(v.Name) {
 		return errors.New("tên chỉ gồm chữ không dấu, số, - và _")
 	}
-	if v.MemoryMB < 256 || v.CPUs < 1 || (!v.Existing && v.DiskGB < 1) {
-		return errors.New("RAM tối thiểu 256 MB, CPU và đĩa tối thiểu 1")
+	if err := checkResources(v.MemoryMB, v.CPUs); err != nil {
+		return err
+	}
+	if !v.Existing && v.DiskGB < 1 {
+		return errors.New("ổ đĩa tối thiểu 1 GB")
 	}
 	if v.ISO != "" {
 		if _, err := os.Stat(v.ISO); err != nil {
@@ -156,7 +159,17 @@ func (m *Manager) Create(v VM) error {
 	}
 	defer d.Free()
 	m.cfg.VMs[v.Name] = v
-	return m.cfg.save(filepath.Join(m.dir, "config.json"))
+	if err := m.cfg.save(filepath.Join(m.dir, "config.json")); err != nil {
+		delete(m.cfg.VMs, v.Name)
+		if uerr := d.Undefine(); uerr != nil {
+			return errors.Join(err, uerr)
+		}
+		if created {
+			os.Remove(v.DiskPath)
+		}
+		return err
+	}
+	return nil
 }
 
 func (m *Manager) with(name string, f func(*libvirt.Domain) error) error {
@@ -194,45 +207,74 @@ func (m *Manager) Start(name string) error {
 func (m *Manager) Shutdown(name string) error { return m.with(name, (*libvirt.Domain).Shutdown) }
 func (m *Manager) ForceOff(name string) error { return m.with(name, (*libvirt.Domain).Destroy) }
 
-// Delete gỡ VM nhưng giữ lại file ổ đĩa để tránh mất dữ liệu.
-func (m *Manager) Delete(name string) error {
+// Delete gỡ VM; chỉ xoá ổ đĩa do app tạo và khi được yêu cầu.
+func (m *Manager) Delete(name string, removeDisk bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v := m.cfg.VMs[name]
 	err := m.with(name, func(d *libvirt.Domain) error {
-		if on, _ := d.IsActive(); on {
-			return errors.New("hãy tắt VM trước khi xoá")
+		if on, err := d.IsActive(); err != nil || on {
+			return errors.Join(errors.New("hãy tắt VM trước khi xoá"), err)
 		}
 		return d.UndefineFlags(libvirt.DOMAIN_UNDEFINE_SNAPSHOTS_METADATA)
 	})
 	if err != nil {
 		return err
 	}
+	delete(m.cfg.VMs, name)
+	if err := m.cfg.save(filepath.Join(m.dir, "config.json")); err != nil {
+		return err
+	}
+	if removeDisk && !v.Existing {
+		return os.Remove(v.DiskPath)
+	}
+	return nil
+}
+
+func checkResources(memMB, cpus int) error {
+	if memMB < 256 || memMB > 1<<20 {
+		return errors.New("RAM phải từ 256 MB đến 1 TB")
+	}
+	if cpus < 1 || cpus > runtime.NumCPU() {
+		return fmt.Errorf("số CPU phải từ 1 đến %d", runtime.NumCPU())
+	}
+	return nil
+}
+
+// Update đổi RAM và CPU của VM đang tắt.
+func (m *Manager) Update(name string, memMB, cpus int) error {
+	if err := checkResources(memMB, cpus); err != nil {
+		return err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.cfg.VMs, name)
+	v, ok := m.cfg.VMs[name]
+	if !ok {
+		return errors.New("không tìm thấy VM")
+	}
+	err := m.with(name, func(d *libvirt.Domain) error {
+		if on, err := d.IsActive(); err != nil || on {
+			return errors.Join(errors.New("hãy tắt VM trước khi sửa"), err)
+		}
+		kib := uint64(memMB) * 1024
+		for _, f := range []libvirt.DomainMemoryModFlags{libvirt.DOMAIN_MEM_CONFIG | libvirt.DOMAIN_MEM_MAXIMUM, libvirt.DOMAIN_MEM_CONFIG} {
+			if err := d.SetMemoryFlags(kib, f); err != nil {
+				return err
+			}
+		}
+		for _, f := range []libvirt.DomainVcpuFlags{libvirt.DOMAIN_VCPU_CONFIG | libvirt.DOMAIN_VCPU_MAXIMUM, libvirt.DOMAIN_VCPU_CONFIG} {
+			if err := d.SetVcpusFlags(uint(cpus), f); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	v.MemoryMB, v.CPUs = memMB, cpus
+	m.cfg.VMs[name] = v
 	return m.cfg.save(filepath.Join(m.dir, "config.json"))
-}
-
-// Snapshot Manager
-func (m *Manager) Snapshot(name string) error {
-	return m.with(name, func(d *libvirt.Domain) error {
-		x := fmt.Sprintf("<domainsnapshot><name>%s</name></domainsnapshot>", time.Now().Format("20060102-150405"))
-		s, err := d.CreateSnapshotXML(x, 0)
-		if err != nil {
-			return err
-		}
-		return s.Free()
-	})
-}
-
-// RevertLatest quay về snapshot hiện hành (mới tạo hoặc mới khôi phục).
-func (m *Manager) RevertLatest(name string) error {
-	return m.with(name, func(d *libvirt.Domain) error {
-		s, err := d.SnapshotCurrent(0)
-		if err != nil {
-			return err
-		}
-		defer s.Free()
-		return s.RevertToSnapshot(0)
-	})
 }
 
 // Screenshot lưu ảnh màn hình VM đang chạy vào file path.

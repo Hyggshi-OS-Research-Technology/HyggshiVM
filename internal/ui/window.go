@@ -159,9 +159,22 @@ func build(app *gtk.Application, m *core.Manager) {
 	})
 	button("Tắt", "system-shutdown-symbolic", m.Shutdown)
 	button("Buộc tắt", "process-stop-symbolic", m.ForceOff)
-	button("Chụp snapshot", "camera-photo-symbolic", m.Snapshot)
-	button("Khôi phục snapshot", "document-revert-symbolic", m.RevertLatest)
-	button("Gỡ VM (giữ đĩa)", "user-trash-symbolic", m.Delete)
+	dialog := func(tip, icon string, open func(core.Info)) {
+		b := gtk.NewButtonFromIconName(icon)
+		b.SetTooltipText(tip)
+		b.ConnectClicked(func() {
+			for _, v := range vms {
+				if v.Name == selected {
+					open(v)
+					return
+				}
+			}
+		})
+		bar.PackStart(b)
+	}
+	dialog("Cài đặt", "emblem-system-symbolic", func(v core.Info) { settingsDialog(win, m, run, v) })
+	dialog("Snapshot", "camera-photo-symbolic", func(v core.Info) { snapshotDialog(win, m, run, v.Name) })
+	dialog("Xoá VM", "user-trash-symbolic", func(v core.Info) { deleteDialog(win, m, run, v) })
 	win.SetTitlebar(bar)
 
 	side := gtk.NewScrolledWindow()
