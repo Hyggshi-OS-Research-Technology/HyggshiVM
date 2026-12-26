@@ -15,7 +15,8 @@ var (
 	qemuCmdRe  = regexp.MustCompile(`(?s)<qemu:commandline>.*?</qemu:commandline>`)
 	userNetRe  = regexp.MustCompile(`(?s)<interface type='user'>.*?</interface>`)
 	usbHostRe  = regexp.MustCompile(`(?s)<hostdev\b[^>]*>.*?</hostdev>`)
-	virtioModelRe = regexp.MustCompile(`<model\s+type=('virtio'|"virtio")[^>]*/>`)
+	videoRe       = regexp.MustCompile(`(?s)<video>.*?</video>`)
+	virtioModelRe = regexp.MustCompile(`<model\s[^>]*type=('virtio'|"virtio")[^>]*>`)
 	headsAttrRe   = regexp.MustCompile(`\s+heads=('[0-9]+'|"[0-9]+")`)
 )
 
@@ -58,15 +59,25 @@ func applyExtras(x string, desktop bool, forwards string, displays int, usb stri
 		}
 		return block
 	})
-	models := virtioModelRe.FindAllStringIndex(x, -1)
-	if len(models) == 0 {
-		return "", errors.New("không tìm thấy model video VirtIO để cấu hình màn hình")
+	// chỉ sửa model nằm trong <video>: card mạng cũng có model virtio
+	found := false
+	x = videoRe.ReplaceAllStringFunc(x, func(video string) string {
+		if found || !virtioModelRe.MatchString(video) {
+			return video
+		}
+		found = true
+		return virtioModelRe.ReplaceAllStringFunc(video, func(model string) string {
+			model = headsAttrRe.ReplaceAllString(model, "")
+			end := ">"
+			if strings.HasSuffix(model, "/>") {
+				end = "/>"
+			}
+			return strings.TrimSuffix(model, end) + fmt.Sprintf(" heads='%d'", displays) + end
+		})
+	})
+	if !found && displays > 1 {
+		return "", errors.New("nhiều màn hình cần video VirtIO")
 	}
-	loc := models[0]
-	model := x[loc[0]:loc[1]]
-	model = headsAttrRe.ReplaceAllString(model, "")
-	model = strings.TrimSuffix(model, "/>") + fmt.Sprintf(" heads='%d'/>", displays)
-	x = x[:loc[0]] + model + x[loc[1]:]
 	var add string
 	if desktop != strings.Contains(x, "<graphics type='spice'") {
 		x = graphicsRe.ReplaceAllString(x, "")

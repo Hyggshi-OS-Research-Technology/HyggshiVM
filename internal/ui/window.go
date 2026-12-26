@@ -187,7 +187,7 @@ func build(app *gtk.Application, m *core.Manager) {
 	dialog("Cài đặt", "emblem-system-symbolic", func(v core.Info) { settingsDialog(win, m, run, v) })
 	dialog("Snapshot", "camera-photo-symbolic", func(v core.Info) { snapshotDialog(win, m, run, v.Name) })
 	dialog("Export backup", "document-save-symbolic", func(v core.Info) {
-		chooser := gtk.NewFileChooserNative("Export backup của "+v.Name, win, gtk.FileChooserActionSave, "Lưu", "Huỷ")
+		chooser := gtk.NewFileChooserNative("Export backup của "+v.Name, &win.Window, gtk.FileChooserActionSave, "Lưu", "Huỷ")
 		chooser.SetCurrentName(v.Name + ".hvmbackup")
 		chooser.ConnectResponse(func(id int) {
 			if id == int(gtk.ResponseAccept) && chooser.File() != nil {
